@@ -1,0 +1,159 @@
+--select@version:Version,Windows Vista/7=0,Windows 8.x=1,Windows 10 Beta (v1)=2,Windows 10 Beta (v2)=3,Windows 10=4,Windows 11=5,KDE Plasma=6
+--track@open_duration_ms:Open Duration (ms),0,1000,250,1
+--track@close_duration_ms:Close Duration (ms),0,1000,175,1
+
+-- ========== Convert ms to s and calculate close alpha duration ==========
+local open_duration  = open_duration_ms / 1000.0;
+local close_duration = close_duration_ms / 1000.0;
+
+-- open_alpha_duration is for Windows 11 only, close_alpha_duration is for Windows 10 Beta (v2) to Windows 11
+local open_alpha_duration = open_duration * (0.083 / 0.25);
+local close_alpha_duration = close_duration * (0.15 / 0.175);
+
+-- ========== Progress ==========
+local progress_open  = math.max(0.0, math.min(obj.time / open_duration, 1.0));
+local progress_close = math.max(0.0, math.min(1.0 - (obj.totaltime - obj.time) / close_duration, 1.0));
+local progress_open_alpha_2  = math.max(0.0, math.min(obj.time / open_alpha_duration, 1.0));
+local progress_close_alpha_2 = math.max(0.0, math.min(1.0 - (obj.totaltime - obj.time) / close_alpha_duration, 1.0));
+
+local progress, open;
+if progress_close > 0.0 then
+  progress = progress_close;
+  open     = false;
+else
+  progress = progress_open;
+  open     = true;
+end;
+
+if progress_close_alpha_2 > 0.0 then
+  progress_open_alpha = 0.0;
+  progress_close_alpha = progress_close_alpha_2;
+else
+  progress_open_alpha  = progress_open_alpha_2;
+  progress_close_alpha = 0.0;
+end;
+
+-- ========== Cubic Bezier Function ==========
+local function cubic_bezier(t, x1, y1, x2, y2)
+  if t <= 0.0 then return 0.0 end;
+  if t >= 1.0 then return 1.0 end;
+
+  local u = t;
+  for i = 1, 8 do
+    local u2, u3 = u * u, u * u * u;
+    local x  = 3.0 * (1.0-u) * (1.0-u) * u * x1 + 3.0 * (1.0-u) * u2 * x2 + u3;
+    local dx = 3.0 * (1.0-u) * (1.0-u) * x1 + 6.0 * (1.0-u) * u * (x2-x1) + 3.0 * u2 * (1.0-x2);
+    if dx == 0.0 then break end;
+    u = u - (x - t) / dx;
+    if u < 0.0 then u = 0.0 elseif u > 1.0 then u = 1.0 end;
+  end;
+
+  local u2, u3 = u * u, u * u * u;
+  return 3.0 * (1.0-u) * (1.0-u) * u * y1 + 3.0 * (1.0-u) * u2 * y2 + u3;
+end;
+
+-- ========== Preserve original values ==========
+local orig_ox    = obj.ox;
+local orig_oy    = obj.oy;
+local orig_oz    = obj.oz;
+local orig_zoom  = obj.zoom;
+local orig_alpha = obj.alpha;
+local orig_rx    = obj.rx;
+local orig_ry    = obj.ry;
+local orig_rz    = obj.rz;
+
+if not (progress_open >= 1.0 and progress_close <= 0.0) then
+  -- ========== Defaults ==========
+  local ox, oy, oz, rx, ry, rz = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0;
+  local zoom, alpha = 1.0, 1.0;
+
+  if version == 0 then
+    -- ========== Windows Vista/7 ==========
+    local ease     = open and math.sqrt(progress) or 1.0 - math.sqrt(1.0 - progress);
+    local inv_ease = 1.0 - ease;
+
+    oz    = open and inv_ease * 128.0 or ease * 100.0;
+    rx    = open and inv_ease * 5.0 or ease * -5.0;
+    ry    = open and 0.0 or ease * -2.0;
+    oy    = open and inv_ease * (obj.h * -0.017) or 0.0;
+    alpha = open and ease or 1.0 - progress;
+  
+  elseif version == 1 then
+    -- ========== Windows 8.x ==========
+    local ease     = open and cubic_bezier(progress, 0.1, 0.25, 0.75, 0.9) or cubic_bezier(progress, 0.25, 0.1, 0.9, 0.75);
+    local inv_ease = 1.0 - ease;
+
+    oz    = open and inv_ease * 128.0 or ease * 100.0;
+    rx    = open and inv_ease * 5.0 or ease * -5.0;
+    ry    = open and 0.0 or ease * -2.0;
+    oy    = open and inv_ease * (obj.h * -0.017) or 0.0;
+    alpha = open and ease or inv_ease;
+  
+  elseif version == 2 then
+    -- ========== Windows 10 Beta (v1) ==========
+    local ease     = open and cubic_bezier(progress, 0.1, 0.25, 0.75, 0.9) or cubic_bezier(progress, 0.25, 0.1, 0.9, 0.75);
+    local inv_ease = 1.0 - ease;
+
+    oy    = open and inv_ease * (obj.h * -0.017) or ease * 0.0;
+    alpha = open and ease or inv_ease;
+  
+  elseif version == 3 then
+    -- ========== Windows 10 Beta (v2) ==========
+    local ease           = math.sqrt(progress);
+    local alpha_ease     = math.sqrt(progress_close_alpha);
+    local inv_alpha_ease = 1.0 - alpha_ease;
+
+    zoom  = open and 1.02 - (0.02 * ease) or 1.0 - (0.05 * ease);
+    alpha = open and ease or inv_alpha_ease
+  
+  elseif version == 4 then
+    -- ========== Windows 10 ==========
+    local ease           = cubic_bezier(progress, 0.1, 0.25, 0.75, 0.9);
+    local alpha_ease     = cubic_bezier(progress_close_alpha, 0.1, 0.25, 0.75, 0.9);
+    local inv_alpha_ease = 1.0 - alpha_ease;
+  
+    zoom  = open and 0.95 + (0.05 * ease) or 1.0 - (0.05 * ease);
+    alpha = open and ease or inv_alpha_ease;
+  
+  elseif version == 5 then
+    -- ========== Windows 11 ==========
+    local ease           = open and cubic_bezier(progress, 0.0, 0.0, 0.0, 1.0) or cubic_bezier(progress, 1.0, 1.0, 0.0, 1.0);
+    local alpha_ease     = open and progress_open_alpha or progress_close_alpha;
+    local inv_alpha_ease = 1.0 - alpha_ease;
+  
+    zoom  = open and 0.8 + (0.2 * ease) or 1.0 - (0.05 * ease);
+    alpha = open and alpha_ease or inv_alpha_ease;
+  
+  elseif version == 6 then
+    -- ========== KDE Plasma ===========
+    local ease     = open and cubic_bezier(progress, 0.33, 1, 0.68, 1) or cubic_bezier(progress, 0.32, 0.0, 0.67, 0.0);
+    local inv_ease = 1.0 - ease;
+  
+    zoom  = open and 0.8 + (0.2 * ease) or 1.0 - (0.2 * ease);
+    alpha = open and ease or inv_ease;
+
+  end
+
+  -- ========== AviUtl2's camera distance is 1024, and Windows DWM uses a depth of 0.8 ==========
+  local size          = 1024.0 / (obj.h * 0.8);
+  local buffer_width  = math.floor(obj.w * size);
+  local buffer_height = math.floor(obj.h * size);
+
+  -- ========== Draw the buffer ==========
+  obj.setoption("drawtarget", "tempbuffer", buffer_width, buffer_height);
+  obj.clearbuffer("tempbuffer");
+  obj.draw(0.0, 0.0, oz, size, 1.0, rx, ry, 0.0);
+  
+  obj.setoption("drawtarget", "framebuffer");
+  obj.load("tempbuffer");
+
+  -- ========== Restore original values and apply new values ==========
+  obj.ox    = orig_ox + ox;
+  obj.oy    = orig_oy + oy;
+  obj.oz    = orig_oz;
+  obj.alpha = orig_alpha * alpha;
+  obj.zoom  = (orig_zoom / size) * zoom;
+  obj.rx    = orig_rx; -- Ignore X and Y rotation since that is handled in the buffer
+  obj.ry    = orig_ry;
+  obj.rz    = orig_rz + rz;
+end;

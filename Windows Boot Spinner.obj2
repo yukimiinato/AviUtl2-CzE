@@ -1,0 +1,82 @@
+--label:Windows
+--information:Windows Boot Spinner (object version)
+--select@ver:Style,Windows 11=11,Windows 8-10=10
+--font@fnt:Font,Segoe Boot Semilight
+--track@size:Size,1,2000,100,1
+--track@speed:Speed,0.1,10,1,0.01
+--color@col:Color,0xffffff
+--track@cx_off:Center X,-500,500,0,1
+--track@cy_off:Center Y,-500,500,0,1
+
+local function utf8_char(code)
+  if code < 0x80 then
+    return string.char(code)
+  elseif code < 0x800 then
+    return string.char(
+      0xC0 + math.floor(code / 0x40),
+      0x80 + (code % 0x40)
+    )
+  elseif code < 0x10000 then
+    return string.char(
+      0xE0 + math.floor(code / 0x1000),
+      0x80 + (math.floor(code / 0x40) % 0x40),
+      0x80 + (code % 0x40)
+    )
+  else
+    return string.char(
+      0xF0 + math.floor(code / 0x40000),
+      0x80 + (math.floor(code / 0x1000) % 0x40),
+      0x80 + (math.floor(code / 0x40) % 0x40),
+      0x80 + (code % 0x40)
+    )
+  end
+end
+
+-- Windows 8-10 has 117 valid spinner glyphs (U+E052..U+E0C6); U+E0C7..U+E0CB
+-- are blank. Windows 11 has 119 valid glyphs (U+E100..U+E176).
+local glyph_start, glyph_end
+if tonumber(ver) == 10 then
+  glyph_start, glyph_end = 0xE052, 0xE0C6
+else
+  glyph_start, glyph_end = 0xE100, 0xE176
+end
+
+-- 30 glyph steps per second at speed 1.00, matching the original script's pace.
+local spd = tonumber(speed) or 1.0
+if spd ~= spd then spd = 1.0 end -- guard against NaN
+local step = math.floor(obj.time * 30.0 * spd + 1e-6)
+local count = glyph_end - glyph_start + 1
+local index = ((step % count) + count) % count
+local current_code = glyph_start + index
+local glyph = utf8_char(current_code)
+
+-- Both segoe_slboot.ttf (normal) and segoen_slboot.ttf (condensed) expose the
+-- same family name, "Segoe Boot Semilight". If AviUtl2 selects the condensed
+-- font, the spinner is 25% too narrow. Probe the advance width of a glyph at a
+-- fixed size: normal is 133 px and condensed is 100 px at size 100.
+obj.setfont(fnt, 100, 0, col)
+local probe_w = obj.load("text.layout", utf8_char(0xE052))
+local is_condensed = type(probe_w) == "number" and probe_w > 0 and probe_w < 116
+
+obj.setfont(fnt, size, 0, col)
+local text
+if is_condensed then
+  -- <tw> scales each glyph around its cell center, restoring the normal 4:3
+  -- outline proportions. Symmetric spaces widen the image canvas so the scaled
+  -- spinner is not clipped and keep the alignment center on the glyph center.
+  -- align = 4 centers horizontally and vertically on the glyph's circle center.
+  text = string.format("<tw%.5f> %s ", 4.0 / 3.0, glyph)
+else
+  text = glyph
+end
+
+obj.load("text", text, 0, 0, 4)
+
+-- Center X/Y shift the spinner inside its object (in object pixels, before the
+-- standard draw effect's zoom/rotation), like the original draw offset did.
+if cx_off and cx_off ~= 0 then
+  obj.cx = obj.cx - cx_off
+end
+if cy_off and cy_off ~= 0 then
+  obj.cy = obj.cy - cy_off
+end

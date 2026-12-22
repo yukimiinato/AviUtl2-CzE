@@ -1,0 +1,431 @@
+--label:Windows Animation and Positioning
+--group:Notification Style
+--select@position:Position,Bottom Right (Taskbar)=0,Top Right=1,Bottom Left (RTL)=2,Top Left (RTL)=3
+--select@animation:Animation,Windows 8=2,Windows 10=0,Windows 11=1
+--check@attach_to_edge:Attached to Screen Edge (Win 8.1 / Win10 pre-1607),false
+--group:Enter/Exit Slide
+--check@enable_enter_anim:Enable Enter Animation,true
+--check@enable_exit_anim:Enable Exit Animation,true
+--group:Stack Position
+--track@right_margin:Right Margin,0,100,16,1
+--track@top_padding:Top Padding (Top positions only),0,100,16,1
+--track@notif_spacing:Notification Spacing,0,100,12,1
+--track@taskbar_height:Taskbar Height (Bottom positions only),0,200,40,1
+--track@bottom_padding:Bottom Padding (Bottom positions only),0,100,12,1
+--check@reverse_stack:New notifications go underneath (push older ones up),true
+--check@animate_push:Animate push,true
+--group:Windows 11 Options
+--check@shadow_gap_fix:Windows 11 Shadow Gap Fix,false
+--group:Layout Extras
+--track@left_margin:Left Margin (Left positions only),0,100,16,1
+--check@slide_reflow:Smooth Stack Slide-Down,false
+--group:Click Exit (Per Notification)
+--check@click_exit:Click Exit Animation,false
+--track@click_press_ms:Click Press Duration,0,1000,120,1
+--track@click_scale:Click Press Scale,0.50,1.00,0.96,0.01
+--track@click_hold_ms:Click Hold Duration,0,2000,300,1
+
+-- Global cache for measured heights to avoid running obj.getpixel every frame
+_G.notif_height_cache = _G.notif_height_cache or {}
+-- Remember the measured height and last frame of every notification that has
+-- been on screen.  Once its layer disappears we still need the height for the
+-- short time the remaining notifications are sliding into the freed slot.
+_G.notif_slots = _G.notif_slots or {}
+_G.notif_slot_max = _G.notif_slot_max or 0
+
+local function cubic_bezier(t, x1, y1, x2, y2)
+  if t <= 0.0 then return 0.0 end
+  if t >= 1.0 then return 1.0 end
+  local u = t
+  for i = 1, 8 do
+    local u2, u3 = u * u, u * u * u
+    local x  = 3.0 * (1.0-u) * (1.0-u) * u * x1 + 3.0 * (1.0-u) * u2 * x2 + u3
+    local dx = 3.0 * (1.0-u) * (1.0-u) * x1 + 6.0 * (1.0-u) * u * (x2-x1) + 3.0 * u2 * (1.0-x2)
+    if dx == 0.0 then break end
+    u = u - (x - t) / dx
+    if u < 0.0 then u = 0.0 elseif u > 1.0 then u = 1.0 end
+  end
+  local u2, u3 = u * u, u * u * u
+  return 3.0 * (1.0-u) * (1.0-u) * u * y1 + 3.0 * (1.0-u) * u2 * y2 + u3
+end
+
+local function ease_out_cubic(x)
+  if x <= 0.0 then return 0.0 end
+  if x >= 1.0 then return 1.0 end
+  local inv = 1.0 - x
+  return 1.0 - inv * inv * inv
+end
+
+-- Windows 11 toast exit, measured from video2.mp4 (30 fps): about 133 ms,
+-- slow for the first frames and then sweeping away rapidly.
+local W11_EXIT_X1, W11_EXIT_Y1 = 0.60, 0.10
+local W11_EXIT_X2, W11_EXIT_Y2 = 0.80, 0.40
+
+local enter_duration = 0.550 -- OldAutoNotif default Enter Duration
+local exit_duration = 0.550 -- OldAutoNotif default Exit Duration
+-- Optional smooth stack slide-down; off by default.
+local reflow_duration = slide_reflow and 0.25 or 0.0
+
+-- Windows 11 always uses the measured timing; the sliders are for Windows 8/10.
+local enter_used = enter_duration
+local default_exit = exit_duration
+if animation == 1 then
+    enter_used = 0.250
+    default_exit = 0.133
+end
+if not enable_enter_anim then enter_used = 0.0 end
+if not enable_exit_anim then default_exit = 0.0 end
+
+local press_seconds = math.max(0.0, (click_press_ms or 120) / 1000.0)
+local hold_seconds = math.max(0.0, (click_hold_ms or 500) / 1000.0)
+
+-- Click exit: press, hold, then the normal exit animation.
+local exit_used = default_exit
+local click_slide_start = 0.0
+if click_exit then
+    click_slide_start = press_seconds + hold_seconds
+    exit_used = math.max(exit_duration, click_slide_start + default_exit)
+end
+
+local function exit_ease(p)
+    if animation == 0 then
+        return cubic_bezier(p, 0.1, 0.9, 0.2, 1.0)
+    elseif animation == 1 then
+        return cubic_bezier(p, W11_EXIT_X1, W11_EXIT_Y1, W11_EXIT_X2, W11_EXIT_Y2)
+    else
+        return cubic_bezier(p, 0.18471385463211007, 0.8436505269275459, 0.4825252304494293, 1.0)
+    end
+end
+
+-- Helper for the point where the leaving card reaches a given distance out.
+local function exit_progress_at(distance)
+    local lo, hi = 0.0, 1.0
+    for i = 1, 20 do
+        local mid = (lo + hi) * 0.5
+        if exit_ease(mid) < distance then lo = mid else hi = mid end
+    end
+    return (lo + hi) * 0.5
+end
+-- Start the smooth reflow once the leaving card is ~65% out.
+local reflow_start_p = exit_progress_at(0.65)
+
+-- Current position on the whole timeline.  obj.frame is relative to the
+-- object, obj.frame_s is the object's first frame, so this is the absolute
+-- scene frame used to find how much life a neighbouring notification has left.
+local fps = (obj.framerate and obj.framerate > 0.0) and obj.framerate or 30.0
+local scene_frame = (obj.frame_s or 0) + (obj.frame or 0)
+
+-- How much vertical space a notification still occupies.  It stays at 1 while
+-- the leaving card is visible, then eases 1 -> 0 over the "Stack Reflow
+-- Duration", starting when the card is ~65% out.  This keeps the stack still
+-- until the card is almost gone, then closes the gap with the Windows 10
+-- notification curve.  The reflow is allowed to finish after the card's layer
+-- is gone, using the height remembered in _G.notif_slots; otherwise a 133 ms
+-- Windows 11 exit would only give the remaining notifications ~1 frame to
+-- travel the gap, which still looked like a jump.
+local function slot_weight(end_frame)
+    if end_frame == nil then return 1.0 end
+    -- Smooth reflow (toggle) starts when the card is ~65% out.  With the
+    -- toggle off, the remaining notifications hold until it has left.
+    local start_offset
+    if click_exit then
+        -- The normal exit starts at click_slide_start inside the exit window.
+        if reflow_duration <= 0.0 then
+            start_offset = exit_used - (click_slide_start + default_exit)
+        else
+            start_offset = exit_used - (click_slide_start + reflow_start_p * default_exit)
+        end
+    elseif reflow_duration <= 0.0 then
+        start_offset = 0.0
+    else
+        start_offset = exit_used * (1.0 - reflow_start_p)
+    end
+    if start_offset < 0.0 then start_offset = 0.0 end
+    local start_frame = end_frame - start_offset * fps
+    local elapsed = (scene_frame - start_frame) / fps
+    if elapsed <= 0.0 then return 1.0 end
+    if reflow_duration <= 0.0 then return 0.0 end
+    if elapsed >= reflow_duration then return 0.0 end
+    local q = elapsed / reflow_duration
+    -- Use the Windows 10 notification curve (fast out, slow in) for the
+    -- slide-down instead of a near-linear smoothstep.
+    return 1.0 - cubic_bezier(q, 0.1, 0.9, 0.2, 1.0)
+end
+
+-- Called whenever a live sibling notification is measured.
+local function remember_slot(layer_key, h, end_frame)
+    if end_frame == nil then return end
+    _G.notif_slots[layer_key] = { h = h, end_frame = end_frame }
+    local n = tonumber(string.match(layer_key, "^layer(%d+)$"))
+    if n and n > _G.notif_slot_max then _G.notif_slot_max = n end
+end
+
+local function ease_push(time_val)
+    if not animate_push or enter_used <= 0.0 then return 1.0 end
+    local pt = math.min(1.0, math.max(0, time_val or 0) / enter_used)
+    if animation == 0 then return cubic_bezier(pt, 0.1, 0.9, 0.2, 1)
+    elseif animation == 1 then return ease_out_cubic(pt)
+    else return cubic_bezier(pt, 0.18471385463211007, 0.8436505269275459, 0.4825252304494293, 1) end
+end
+
+local my_script_name = obj.getoption("script_name")
+local function is_same_script(target_layer)
+    return my_script_name and my_script_name ~= "" and obj.getvalue(target_layer, my_script_name, "Right Margin") ~= nil
+end
+
+local function measure_real_height(w, h, threshold)
+    threshold = threshold or 0.01
+    local cx = math.floor(w / 2)
+
+    local function is_opaque(y)
+        local _, a = obj.getpixel(cx, y, "col")
+        return a > threshold
+    end
+
+    local mid = math.floor(h / 2)
+
+    if not is_opaque(mid) then
+        local step = math.max(1, math.floor(h / 40))
+        local top, bottom = nil, nil
+        for y = 0, h - 1, step do
+            if is_opaque(y) then
+                if top == nil then top = y end
+                bottom = y
+            end
+        end
+        if top == nil then return h end
+        return (bottom - top) + 1
+    end
+
+    local lo, hi = 0, mid
+    while lo < hi do
+        local m = math.floor((lo + hi) / 2)
+        if is_opaque(m) then hi = m else lo = m + 1 end
+    end
+    local top = lo
+
+    lo, hi = mid, h - 1
+    while lo < hi do
+        local m = math.ceil((lo + hi) / 2)
+        if is_opaque(m) then lo = m else hi = m - 1 end
+    end
+    local bottom = lo
+
+    return (bottom - top) + 1
+end
+
+-- Cached wrapper around pixel height measurement.  body_only ignores the
+-- soft shadow around Windows 11 notification images, so the 12 px spacing is
+-- measured between the visible cards rather than between their shadows.
+local function get_height_cached(target_layer, w, h, body_only)
+    -- Include the object's start frame so a new notification reusing the same
+    -- layer is measured again instead of inheriting the previous card's height.
+    local obj_start = obj.getvalue("layer" .. target_layer .. ".frame_s")
+    local cache_key = target_layer .. "_" .. w .. "_" .. h .. "_" .. tostring(obj_start) .. (body_only and "_body" or "")
+    if _G.notif_height_cache[cache_key] then
+        return _G.notif_height_cache[cache_key]
+    end
+    local res = measure_real_height(w, h, body_only and 0.50 or 0.01)
+    _G.notif_height_cache[cache_key] = res
+    return res
+end
+
+local my_w, my_h = obj.w, obj.h
+local base_zoom = obj.zoom or 1.0
+local base_alpha = obj.alpha or 1.0
+-- Windows 11 notifications that draw a soft shadow around the card need the
+-- height measured on the solid body only, otherwise the (nearly invisible)
+-- shadow padding is counted as part of the card and the visible gap doubles.
+local body_only = (animation == 1 and shadow_gap_fix == true)
+local progress_enter = 1.0
+if enter_used > 0.0 then
+    progress_enter = math.max(0.0, math.min(obj.time / enter_used, 1.0))
+end
+-- Subtract one frame so the exit reaches exactly 1.0 on the object's last
+-- rendered frame (obj.totaltime includes the last frame's duration).
+local progress_exit = 0.0
+if exit_used > 0.0 then
+    local exit_remaining = obj.totaltime - obj.time - (1.0 / fps)
+    progress_exit = math.max(0.0, math.min(1.0 - exit_remaining / exit_used, 1.0))
+end
+local entering = progress_exit <= 0.0
+local slide_progress = entering and progress_enter or progress_exit
+
+local is_top = (position == 1 or position == 3)
+local is_left = (position == 2 or position == 3)
+local h_sign = is_left and -1 or 1
+
+local side_margin = is_left and left_margin or right_margin
+if attach_to_edge then
+    -- Windows 8.1 and Windows 10 builds before the Anniversary Update
+    -- (1607) drew notifications flush against the screen's left/right edge.
+    side_margin = 0
+end
+local full_hide_distance = my_w + side_margin
+local WIN8_SLIDE_DISTANCE = 15.053049525180985
+local slide_ox = 0.0
+local obj_alpha, uses_alpha = 1.0, false
+local press_zoom = 1.0
+
+if not (progress_enter >= 1.0 and progress_exit <= 0.0) then
+    if progress_exit > 0.0 and click_exit then
+        -- Click exit: press back, then play the *normal* exit animation.
+        -- The click point is the start of the configured exit window, so the
+        -- press starts immediately; the dismissal itself uses exactly the
+        -- same path, curve and duration as a non-click exit.
+        local elapsed = progress_exit * exit_used
+
+        local scale_seconds = press_seconds + hold_seconds
+        local press_p = 1.0
+        if scale_seconds > 0.0 then
+            press_p = math.min(1.0, elapsed / scale_seconds)
+        end
+        local press_scale = click_scale or 0.96
+        local press_e = cubic_bezier(press_p, 0.1, 0.9, 0.2, 1.0)
+        press_zoom = 1.0 - (1.0 - press_scale) * press_e
+
+        local slide_p = 0.0
+        if default_exit > 0.0 then
+            slide_p = math.max(0.0, math.min(1.0, (elapsed - click_slide_start) / default_exit))
+        end
+
+        if animation == 0 then
+            -- Same as the normal Windows 10 exit: slide out to the side.
+            slide_ox = cubic_bezier(slide_p, 0.1, 0.9, 0.2, 1.0) * full_hide_distance
+        elseif animation == 1 then
+            -- Same as the normal Windows 11 exit.
+            slide_ox = exit_ease(slide_p) * full_hide_distance
+        else
+            -- Same as the normal Windows 8 exit (fade over its final 83 ms).
+            uses_alpha = true
+            local fade_seconds = 0.083
+            local fade_left = math.max(0.0, (1.0 - slide_p) * default_exit)
+            obj_alpha = math.min(1.0, fade_left / fade_seconds)
+        end
+    elseif entering then
+        if animation == 0 then
+            local ease_val = cubic_bezier(slide_progress, 0.1, 0.9, 0.2, 1)
+            slide_ox = (1.0 - ease_val) * full_hide_distance
+        elseif animation == 1 then
+            -- Windows 11 toast entrance: ~250 ms, decelerating into place.
+            -- The measured shell animation is very close to ease-out cubic.
+            local ease_val = ease_out_cubic(slide_progress)
+            slide_ox = (1.0 - ease_val) * full_hide_distance
+        else
+            local WIN8_ALPHA_DURATION = 0.083
+            uses_alpha = true
+            obj_alpha = math.min(1.0, math.max(0, obj.time) / WIN8_ALPHA_DURATION)
+
+            local ease_val = cubic_bezier(slide_progress, 0.18471385463211007, 0.8436505269275459, 0.4825252304494293, 1)
+            slide_ox = (1.0 - ease_val) * WIN8_SLIDE_DISTANCE
+        end
+    else
+        if animation == 0 then
+            local ease_val = cubic_bezier(slide_progress, 0.1, 0.9, 0.2, 1)
+            slide_ox = ease_val * full_hide_distance
+        elseif animation == 1 then
+            -- Windows 11 toast exit (measured from video2.mp4): ~133 ms.
+            -- The card lingers for the first frames, then sweeps away with a
+            -- strongly accelerating curve.  It stays opaque the whole way out.
+            local ease_val = exit_ease(slide_progress)
+            slide_ox = ease_val * full_hide_distance
+        else
+            local WIN8_ALPHA_DURATION = 0.083
+            uses_alpha = true
+            local remaining = obj.totaltime - obj.time - (1.0 / fps)
+            obj_alpha = math.min(1.0, math.max(0, remaining) / WIN8_ALPHA_DURATION)
+        end
+    end
+end
+
+local sw, sh = obj.screen_w, obj.screen_h
+local y_offset = 0
+
+if my_w > 0 and my_h > 0 then
+    obj.copybuffer("cache:notifplacer_self", "object")
+
+    if not reverse_stack then
+        local target_offset = 0
+        for target_layer = 1, obj.layer - 1 do
+            local layer_key = "layer" .. target_layer
+            local slot = _G.notif_slots[layer_key]
+            local h = slot and slot.h
+            local end_frame = slot and slot.end_frame
+            local alive = obj.getvalue(layer_key) and true or false
+
+            if alive then
+                if is_same_script(target_layer) and obj.load("layer", target_layer) then
+                    h = get_height_cached(target_layer, obj.w, obj.h, body_only)
+                    end_frame = obj.getvalue(layer_key .. ".frame_e") or end_frame
+                    remember_slot(layer_key, h, end_frame)
+                else
+                    h = nil
+                end
+            end
+
+            if h and end_frame then
+                -- A slot left over from a future frame must not leak into the
+                -- layout when the user scrubs backwards; only use it once the
+                -- notification has really ended at or before this frame.
+                if alive or end_frame <= scene_frame then
+                    local w = slot_weight(end_frame)
+                    if w > 0.0 then
+                        target_offset = target_offset + (h + notif_spacing) * w
+                    end
+                end
+            elseif h then
+                target_offset = target_offset + (h + notif_spacing)
+            end
+        end
+        y_offset = target_offset * ease_push(obj.time)
+    else
+        local layer_max = obj.getinfo("layer_max") or 0
+        local max_search = math.max(layer_max, _G.notif_slot_max)
+        for target_layer = obj.layer + 1, max_search do
+            local layer_key = "layer" .. target_layer
+            local slot = _G.notif_slots[layer_key]
+            local h = slot and slot.h
+            local end_frame = slot and slot.end_frame
+            local t = 1.0e9
+            local alive = obj.getvalue(layer_key) and true or false
+
+            if alive then
+                if is_same_script(target_layer) and obj.load("layer", target_layer) then
+                    h = get_height_cached(target_layer, obj.w, obj.h, body_only)
+                    end_frame = obj.getvalue(layer_key .. ".frame_e") or end_frame
+                    remember_slot(layer_key, h, end_frame)
+                    t = obj.getvalue(layer_key .. ".time") or t
+                else
+                    h = nil
+                end
+            end
+
+            if h and end_frame then
+                if alive or end_frame <= scene_frame then
+                    local w = slot_weight(end_frame)
+                    if w > 0.0 then
+                        y_offset = y_offset + (h + notif_spacing) * ease_push(t) * w
+                    end
+                end
+            elseif h then
+                y_offset = y_offset + (h + notif_spacing) * ease_push(t)
+            end
+        end
+    end
+
+    obj.copybuffer("object", "cache:notifplacer_self")
+end
+
+local base_ox = is_left and (-(sw - my_w) / 2 + side_margin) or ((sw - my_w) / 2 - side_margin)
+local base_oy = is_top and ((sh - my_h) / -2 + top_padding + y_offset) or ((sh - my_h) / 2 - taskbar_height - bottom_padding - y_offset)
+
+obj.ox = base_ox + slide_ox * h_sign
+obj.oy = base_oy
+
+if press_zoom ~= 1.0 then
+    obj.zoom = base_zoom * press_zoom
+end
+
+if uses_alpha then
+    obj.alpha = base_alpha * obj_alpha
+end

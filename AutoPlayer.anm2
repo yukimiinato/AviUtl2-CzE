@@ -1,0 +1,143 @@
+--label:Windows Animation and Positioning
+-- ============================================================
+-- GROUP: Grid Layout
+-- ============================================================
+--track@x_padding:X Padding,0,100,4,1
+--track@y_padding:Y Padding,0,100,5,1
+--check@handle_overflow:Handle overflow,true
+
+-- ============================================================
+-- GROUP: Enter/Exit Slide
+-- ============================================================
+--track@enter_duration_ms:Enter Duration,0.00,1000.00,275.25,1.00
+--track@fadeout_duration_ms:Fade out Duration,0.00,1000.00,83.00,1.00
+
+-- ============================================================
+-- SECTION: Shared Cubic Bezier Function
+-- ============================================================
+local function cubic_bezier(t, x1, y1, x2, y2)
+  if t <= 0.0 then return 0.0 end;
+  if t >= 1.0 then return 1.0 end;
+  local u = t;
+  for i = 1, 8 do
+    local u2, u3 = u * u, u * u * u;
+    local x  = 3.0 * (1.0-u) * (1.0-u) * u * x1 + 3.0 * (1.0-u) * u2 * x2 + u3;
+    local dx = 3.0 * (1.0-u) * (1.0-u) * x1 + 6.0 * (1.0-u) * u * (x2-x1) + 3.0 * u2 * (1.0-x2);
+    if dx == 0.0 then break end;
+    u = u - (x - t) / dx;
+    if u < 0.0 then u = 0.0 elseif u > 1.0 then u = 1.0 end;
+  end;
+  local u2, u3 = u * u, u * u * u;
+  return 3.0 * (1.0-u) * (1.0-u) * u * y1 + 3.0 * (1.0-u) * u2 * y2 + u3;
+end
+
+-- ============================================================
+-- SECTION: Same-Script Detection
+-- Probes another layer's object for OUR OWN effect name + a known
+-- item label. Returns non-nil only if that layer is running this
+-- exact same script (and it isn't disabled there), so unrelated
+-- objects/effects sharing the scene never get pulled into the grid.
+-- ============================================================
+local my_script_name = obj.getoption("script_name")
+
+local function is_same_script(target_layer)
+    if my_script_name == nil or my_script_name == "" then
+        return false
+    end
+    local probe = obj.getvalue(target_layer, my_script_name, "X Padding")
+    return probe ~= nil
+end
+
+-- ============================================================
+-- SECTION: Pixel-Height Measurement
+-- Scans the object CURRENTLY loaded into the "object" buffer and returns its
+-- real visible height (top/bottom rows where alpha is above threshold).
+-- obj.h/obj.w only report canvas size, not how much of it is actually drawn.
+-- ============================================================
+local function measure_real_height(w, h)
+    local threshold = 0.01
+    local step = math.max(1, math.floor(h / 200)) -- cap scan cost on tall canvases
+    local cx = math.floor(w / 2)
+    local top, bottom = nil, nil
+    for y = 0, h - 1, step do
+        local col, a = obj.getpixel(cx, y, "col")
+        if a > threshold then
+            if top == nil then top = y end
+            bottom = y
+        end
+    end
+    if top == nil then
+        return h -- fully transparent fallback
+    end
+    return (bottom - top) + 1
+end
+
+-- ============================================================
+-- SECTION: Grid Position (base ox/oy)
+-- ============================================================
+local self_h = measure_real_height(obj.w, obj.h)
+local sw, sh = obj.screen_w, obj.screen_h
+local base_ox = (sw - obj.w) / 2
+local base_oy = (sh - obj.h) / -2
+
+local col_index = 0
+local grid_y_acc = y_padding
+
+obj.copybuffer("cache:creasy_self", "object") -- back up our own image
+for target_layer = 1, obj.layer - 1 do
+    if obj.getvalue("layer" .. target_layer) and is_same_script(target_layer) then
+        if obj.load("layer", target_layer) then
+            local card_h = measure_real_height(obj.w, obj.h)
+            if handle_overflow and (grid_y_acc + card_h) > sh then
+                col_index = col_index + 1
+                grid_y_acc = y_padding
+            end
+            grid_y_acc = grid_y_acc + card_h + y_padding
+        end
+    end
+end
+obj.copybuffer("object", "cache:creasy_self") -- restore our own image
+
+if handle_overflow and (grid_y_acc + self_h) > sh then
+    col_index = col_index + 1
+    grid_y_acc = y_padding
+end
+
+local grid_ox = (-obj.w - x_padding) * col_index - x_padding
+local grid_oy = grid_y_acc
+
+obj.ox = base_ox + grid_ox
+obj.oy = base_oy + grid_oy
+
+-- ============================================================
+-- SECTION: Enter/Exit Slide + Alpha (additive on top of grid position)
+-- ============================================================
+local enter_duration   = enter_duration_ms / 1000.0;
+local fadeout_duration = fadeout_duration_ms / 1000.0;
+local time = obj.time;
+local totaltime = obj.totaltime;
+local progress_enter   = math.max(0.0, math.min(time / enter_duration, 1.0));
+-- alpha duration (controlled by enter_duration_ms)
+local enter_alpha_duration = enter_duration * (0.083 / 0.367);
+local progress_fadeout = math.max(0.0, math.min(1.0 - (totaltime - time) / fadeout_duration, 1.0));
+local progress_alpha_in = math.max(0.0, math.min(time / enter_alpha_duration, 1.0));
+local progress, enter;
+if progress_fadeout > 0.0 then
+    progress = progress_fadeout;
+    enter    = false;
+else 
+    progress = progress_enter;
+    enter    = true;
+end;
+
+-- default parameters
+local slide_oy, slide_alpha = 0.0, 1.0;
+if not (progress_enter >= 1.0 and progress_fadeout <= 0.0) then
+    local ease = enter and cubic_bezier(progress, 0.18471385463211007,0.8436505269275459,0.4825252304494293,1) or progress;
+    local invEase = 1.0 - ease;
+    slide_oy    = enter and invEase * 15.053049525180985 or 0.0;
+    slide_alpha = enter and progress_alpha_in or 1.0 - progress;
+end
+
+obj.oy = obj.oy + slide_oy
+obj.alpha = obj.alpha * slide_alpha
