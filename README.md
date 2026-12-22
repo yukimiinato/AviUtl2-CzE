@@ -6,7 +6,9 @@ Copy the `.anm2` / `.obj2` files you want into your AviUtl2 script folder (`C:\P
 
 ## Tools
 
-### `AutoNotif.anm2`
+These tools are to be placed inside `C:\ProgramData\AviUtl2\Script`
+
+### `AutoNotif.anm2` 
 Positions and animates notification cards as a Windows-style notification stack.
 - Windows 8, Windows 10, and Windows 11 notification animation styles
 - Auto stacking with adjustable margins, padding, spacing, taskbar offset, and reverse order
