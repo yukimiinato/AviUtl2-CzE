@@ -11,13 +11,11 @@ Positions and animates notification cards as a Windows-style notification stack.
 - Windows 8, Windows 10, and Windows 11 notification animation styles
 - Auto stacking with adjustable margins, padding, spacing, taskbar offset, and reverse order
 - Animated push and optional smooth stack slide-down reflow
-- Windows 11 shadow gap fix
+- Windows 11 shadow gap fix when using notifications with a shadow (disabled when using Power Saving Mode or disabling Transparency)
 - Per-notification click exit animation (press, hold, dismiss)
 - Independent **Enable Enter Animation** / **Enable Exit Animation** toggles
-- **Attached to Screen Edge** option for Windows 8.1–Windows 10 1607 style placement
+- **Attached to Screen Edge** option for Windows 8.1–Windows 10 versions pre-1607 style placement
 
-### `OldAutoNotif.anm2`
-The original version of `AutoNotif.anm2`, kept as a reference/legacy copy. It uses the original Enter/Exit Duration sliders.
 
 ### `Windows Boot Spinner.obj2`
 Animated Windows boot spinner object rendered with the Segoe Boot Semilight glyphs.
@@ -31,13 +29,6 @@ Window open/close animation simulator for an object layer.
 - Styles: Windows Vista/7, 8.x, 10 Beta versions, 10, 11, and KDE Plasma
 - Adjustable open/close durations
 - Simulates window movement, scaling, rotation, depth, and transparency per style
-
-### `NewWindowAnimator.anm2`
-Newer window open/close animation simulator based on Windows DWM/theme motion data.
-- Styles: Windows Vista, 8, 10 Insider Preview, 10, and 11
-- Animation speed control
-- Optional 3D motion
-- Independent Enable Open / Enable Close toggles
 
 ### `AutoPlayer.anm2`
 Automatic vertical grid layout for stacked cards/items.
@@ -58,3 +49,9 @@ Want to contribute an addition, report an issue, or suggest a new animation/tool
 
 - **Discord:** `@yukimiinato`
 - **Email:** [indertejus@gmail.com](mailto:indertejus@gmail.com)
+
+
+## Disclaimer
+
+The tools that I will be maintaining here will be vibecoded. If you don't like it, don't use it. I'll put some effort when learning lua, till then, its vibecoded as hell. 
+I do not earn anything from making these tools, nor from making czes. So yeah.
