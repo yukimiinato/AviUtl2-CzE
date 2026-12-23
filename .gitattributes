@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Keep AutoNotif.anm2 byte-identical to the deployed script (CRLF preserved)
+AutoNotif.anm2 -text
